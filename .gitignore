@@ -1,0 +1,27 @@
+# Environnements virtuels
+.venv/
+venv_ble/
+
+# Python
+__pycache__/
+*.pyc
+
+# Données (à télécharger depuis Kaggle, voir README)
+data/
+*.zip
+Agroclim_INREA_daily.json
+
+# Résultats et captures (générés par les scripts, non versionnés)
+results/
+Capture pour pototype/
+capture de résultat du code/
+
+# Modèles entraînés (régénérables, ~10 Mo chacun)
+*.pth
+
+# Dossier de résultats parasite créé en lançant un script depuis src/
+src/results/
+
+# Divers
+.vscode/
+.ipynb_checkpoints/
