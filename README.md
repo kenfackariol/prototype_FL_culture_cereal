@@ -1,11 +1,11 @@
-# 🌾 Détection et Prédiction des Maladies du Blé Tendre par IA
+# Détection et Prédiction des Maladies du Blé Tendre par IA
 
 **Prototype de mémoire M2 Data Science**  
 Architecture hybride : Federated Learning (Flower) + Détection visuelle (MobileNetV2) + Risque phytosanitaire (ML climatique)
 
 ---
 
-## 📋 Table des matières
+## Table des matières
 
 1. [Présentation du projet](#présentation)
 2. [Structure des fichiers](#structure)
@@ -18,7 +18,7 @@ Architecture hybride : Federated Learning (Flower) + Détection visuelle (Mobile
 
 ---
 
-## 🎯 Présentation du projet <a name="présentation"></a>
+## Présentation du projet <a name="présentation"></a>
 
 Ce prototype combine deux modules complémentaires :
 
@@ -31,7 +31,7 @@ Ce prototype combine deux modules complémentaires :
 
 ---
 
-## 📁 Structure des fichiers <a name="structure"></a>
+## Structure des fichiers <a name="structure"></a>
 
 ```
 projet_ble/
@@ -62,7 +62,7 @@ projet_ble/
 
 ---
 
-## ⚙️ Installation de l'environnement <a name="installation"></a>
+## Installation de l'environnement <a name="installation"></a>
 
 ### Prérequis
 
@@ -104,7 +104,7 @@ python -c "import flwr; print(f'Flower {flwr.__version__}')"
 
 ---
 
-## 📦 Téléchargement du dataset <a name="dataset"></a>
+## Téléchargement du dataset <a name="dataset"></a>
 
 ### Dataset utilisé
 
@@ -144,7 +144,7 @@ unzip wheat-disease-dataset-small.zip -d data/wheat_dataset/
    └── Mildew/
    ```
 
-> **⚠️ Important** : Le script `data_preprocessing.py` détecte automatiquement les sous-dossiers. La casse du nom de dossier n'a pas d'importance.
+> **Important** : Le script `data_preprocessing.py` détecte automatiquement les sous-dossiers. La casse du nom de dossier n'a pas d'importance.
 
 ### Option C : Dataset de secours PlantVillage
 
@@ -159,7 +159,7 @@ dataset = ImageFolder(root="data/wheat_dataset/")
 
 ---
 
-## 🚀 Lancement des scripts dans l'ordre <a name="exécution"></a>
+## Lancement des scripts dans l'ordre <a name="exécution"></a>
 
 > Toutes les commandes sont à exécuter depuis la racine du projet (`projet_ble/`).
 
@@ -169,8 +169,8 @@ dataset = ImageFolder(root="data/wheat_dataset/")
 python src/data_preprocessing.py
 ```
 
-✅ Vérifie le dataset, affiche les statistiques et poids de classes.  
-📁 Génère : `results/centralized/dataset_metadata.json`
+Vérifie le dataset, affiche les statistiques et poids de classes.  
+Génère : `results/centralized/dataset_metadata.json`
 
 ---
 
@@ -180,8 +180,8 @@ python src/data_preprocessing.py
 python src/train_centralized.py
 ```
 
-⏱️ Durée estimée : 20-40 min (CPU) / 5-10 min (GPU)  
-📁 Génère dans `results/centralized/` :
+Durée estimée : 20-40 min (CPU) / 5-10 min (GPU)  
+Génère dans `results/centralized/` :
 - `best_model.pth` — Meilleur modèle
 - `courbes_phase_1.png` / `courbes_phase_2.png` — Courbes d'apprentissage
 - `matrice_confusion.png`
@@ -210,8 +210,8 @@ python src/server_app.py --mode non_iid
 python src/server_fedprox.py
 ```
 
-⏱️ Durée estimée par simulation : 10-30 min  
-📁 Génère dans `results/federated/` :
+Durée estimée par simulation : 10-30 min  
+Génère dans `results/federated/` :
 - `metrics_fedavg_iid.json` / `metrics_fedavg_non_iid.json`
 - `metrics_fedprox_mu0.1_non_iid.json`
 - `convergence_*.png`
@@ -226,7 +226,7 @@ python src/server_fedprox.py
 python src/explainability.py
 ```
 
-📁 Génère dans `results/explainability/` :
+Génère dans `results/explainability/` :
 - `gradcam_<classe>.png` — Une image par classe
 - `gradcam_toutes_classes.png` — Vue d'ensemble
 
@@ -238,8 +238,8 @@ python src/explainability.py
 python src/climate_risk_model.py
 ```
 
-⏱️ Durée estimée : 2-5 min  
-📁 Génère dans `results/climate/` :
+Durée estimée : 2-5 min  
+Génère dans `results/climate/` :
 - `dataset_climatique.csv`
 - `courbes_roc.png`
 - `matrices_confusion.png`
@@ -249,7 +249,7 @@ python src/climate_risk_model.py
 
 ---
 
-## 📖 Description des modules <a name="modules"></a>
+## Description des modules <a name="modules"></a>
 
 ### `data_preprocessing.py`
 
@@ -294,7 +294,7 @@ python src/climate_risk_model.py
 
 ---
 
-## 📊 Résultats attendus <a name="résultats"></a>
+## Résultats attendus <a name="résultats"></a>
 
 | Module | Métrique cible |
 |--------|---------------|
@@ -307,7 +307,7 @@ python src/climate_risk_model.py
 
 ---
 
-## 🔧 Dépannage <a name="dépannage"></a>
+## Dépannage <a name="dépannage"></a>
 
 **Erreur `ModuleNotFoundError: No module named 'pytorch_grad_cam'`**
 ```bash
@@ -338,7 +338,7 @@ Vérifiez que les images sont bien dans `data/wheat_dataset/<Classe>/` et que le
 
 ---
 
-## 📚 Références
+## Références
 
 - **Flower (flwr)** : [flower.dev](https://flower.dev)
 - **MobileNetV2** : Sandler et al., *MobileNetV2: Inverted Residuals and Linear Bottlenecks*, CVPR 2018
