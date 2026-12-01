@@ -13,7 +13,7 @@ Architecture hybride : Federated Learning (Flower) + Détection visuelle (Mobile
 4. [Téléchargement du dataset](#dataset)
 5. [Lancement des scripts dans l'ordre](#exécution)
 6. [Description des modules](#modules)
-7. [Résultats attendus](#résultats)
+7. [Résultats obtenus](#résultats)
 8. [Dépannage](#dépannage)
 
 ---
@@ -24,10 +24,10 @@ Ce prototype combine deux modules complémentaires :
 
 | Module | Technologie | Objectif |
 |--------|-------------|----------|
-| **Détection visuelle** | MobileNetV2 + Flower FL | Classifier les maladies du blé depuis des images (5 classes) |
-| **Prédiction climatique** | Random Forest + Gradient Boosting | Prédire le risque de septoriose à partir de données météo |
+| **Détection visuelle** | MobileNetV2 + Federated Learning (FedAvg / FedProx) | Classifier les maladies du blé depuis des images (5 classes) |
+| **Prédiction climatique** | Random Forest + Gradient Boosting | Prévoir le risque de septoriose à J+1..J+3 à partir de données météo |
 
-**Architecture Federated Learning** : 5 clients simulés (exploitations agricoles régionales), 10 rounds de fédération, comparaison FedAvg vs FedProx.
+**Architecture Federated Learning** : 5 clients simulés (exploitations agricoles régionales), 10 rounds de fédération, scénarios IID et Non-IID, comparaison FedAvg vs FedProx. La simulation reproduit le protocole FedAvg de manière séquentielle (sans Ray, compatible Windows).
 
 ---
 
@@ -46,8 +46,8 @@ projet_ble/
 │   ├── data_preprocessing.py   # Étape 1 : Prétraitement & augmentation
 │   ├── train_centralized.py    # Étape 2 : Entraînement centralisé (baseline)
 │   ├── task.py                 # Étape 3 : Modèle partagé FL (modèle + fonctions)
-│   ├── client_app.py           # Étape 3 : Client Flower
-│   ├── server_app.py           # Étape 3 : Serveur FedAvg
+│   ├── client_app.py           # Client Flower (non utilisé par la simulation séquentielle)
+│   ├── server_app.py           # Étape 3 : Simulation FedAvg (IID / Non-IID)
 │   ├── server_fedprox.py       # Étape 3 : Serveur FedProx + comparaison
 │   ├── explainability.py       # Étape 4 : Visualisations Grad-CAM
 │   └── climate_risk_model.py   # Étape 5 : Prédiction du risque phytosanitaire
@@ -189,7 +189,7 @@ Génère dans `results/centralized/` :
 
 ---
 
-### Étape 3 — Federated Learning avec Flower
+### Étape 3 — Federated Learning (simulation FedAvg / FedProx)
 
 #### 3a. Simulation FedAvg en mode IID
 
@@ -210,7 +210,8 @@ python src/server_app.py --mode non_iid
 python src/server_fedprox.py
 ```
 
-Durée estimée par simulation : 10-30 min  
+Durée estimée par simulation : environ 40 min sur CPU (8 cœurs). Désactiver la mise en veille de l'ordinateur pendant l'exécution.  
+Option `--rounds N` pour un test rapide (ex. `--rounds 1`).  
 Génère dans `results/federated/` :
 - `metrics_fedavg_iid.json` / `metrics_fedavg_non_iid.json`
 - `metrics_fedprox_mu0.1_non_iid.json`
@@ -267,17 +268,27 @@ Génère dans `results/climate/` :
 - Optimiseur AdamW + CosineAnnealingLR
 - Sauvegarde du meilleur modèle par accuracy de validation
 
-### `task.py` + `client_app.py` + `server_app.py`
+### `task.py` + `server_app.py`
 
-- Architecture FL avec Flower (simulation locale multi-clients)
-- 5 clients simulant des exploitations agricoles régionales
-- Partitionnement IID et Non-IID
-- Stratégie FedAvg : 10 rounds, 2 epochs locales
+- Simulation séquentielle du protocole FedAvg (McMahan et al., 2017), sans Ray
+- **Même split train/val/test que la baseline centralisée** (70/15/15, stratifié, seed=42)
+- Seul le jeu d'entraînement (699 images) est réparti entre 5 clients, en **partitions disjointes**
+  - IID : chaque client reçoit une fraction égale de chaque classe (~140 images)
+  - Non-IID : répartition de Dirichlet par classe (α = 0,5, Hsu et al., 2019)
+- Poids de classes calculés localement par chaque client
+- 10 rounds, 2 epochs locales, AdamW (lr = 1e-4), réseau entièrement entraînable
+- Agrégation pondérée par le nombre d'exemples de chaque client
+- Le **modèle global** est évalué à chaque round sur la validation commune ; le meilleur round est ensuite évalué une seule fois sur le test commun (150 images)
 
 ### `server_fedprox.py`
 
-- FedProx avec coefficient proximal μ=0.1
-- Comparaison des courbes de convergence vs FedAvg sur scénario Non-IID
+- FedProx (Li et al., 2020) : terme proximal (μ/2)·‖w − w_global‖² sur les paramètres entraînables, μ = 0,1
+- Même graine et même partition Non-IID que FedAvg : seule la valeur de μ diffère
+- Graphique comparatif FedAvg vs FedProx
+
+### `client_app.py`
+
+- Client Flower conservé pour un futur déploiement réel (Linux / multi-machines) ; non utilisé par la simulation séquentielle
 
 ### `explainability.py`
 
@@ -287,23 +298,41 @@ Génère dans `results/climate/` :
 
 ### `climate_risk_model.py`
 
-- Données synthétiques : 3 ans × 5 zones françaises (blé tendre)
-- Variable cible : règle agronomique INRAE (humidité + précipitations + température, 3 jours)
-- Features : météo brute + moyennes glissantes 3j et 7j
-- Random Forest (200 arbres) + Gradient Boosting (200 estimateurs)
+- Données synthétiques : 3 ans (2021-2023) × 5 zones françaises (blé tendre)
+- Jour favorable : humidité > 70 %, pluie > 1 mm, 8 °C ≤ T ≤ 25 °C, en saison du blé ; risque si au moins 2 jours favorables consécutifs
+- **Cible de prévision** : risque dans les 3 jours suivants (J+1..J+3), à partir des données connues jusqu'au jour J
+- Features : météo du jour, moyennes glissantes 3 j et 7 j, état observé au jour J, zone (one-hot)
+- **Split temporel** : entraînement sur 2021-2022, test sur 2023
+- Baseline naïve « persistance » (risque demain = risque aujourd'hui)
+- Random Forest (300 arbres, class_weight="balanced") + Gradient Boosting (300 estimateurs)
 
 ---
 
-## Résultats attendus <a name="résultats"></a>
+## Résultats obtenus <a name="résultats"></a>
 
-| Module | Métrique cible |
-|--------|---------------|
-| Centralisé | Accuracy test > 75%, F1-macro > 0.70 |
-| FedAvg IID | Convergence stable en 5-7 rounds |
-| FedAvg Non-IID | Convergence plus lente, variance plus élevée |
-| FedProx Non-IID | Convergence plus rapide/stable vs FedAvg |
-| Climatique RF | AUC-ROC > 0.85 |
-| Climatique GB | AUC-ROC > 0.88 |
+### Détection visuelle (jeu de test commun, 150 images)
+
+| Configuration | Accuracy | F1-macro | Meilleur round |
+|---------------|----------|----------|----------------|
+| Centralisé (tête puis 3 derniers blocs) | 74,7 % | 0,743 | — |
+| FedAvg IID | 82,7 % | 0,814 | 7 / 10 |
+| FedAvg Non-IID (Dirichlet α = 0,5) | 76,7 % | 0,765 | 9 / 10 |
+| FedProx μ = 0,1 Non-IID | 77,3 % | 0,763 | 8 / 10 |
+
+- Intervalle de confiance à 95 % sur l'accuracy : environ ±6 points (test de 150 images).
+- L'hétérogénéité Non-IID coûte environ 6 points par rapport à l'IID ; la classe la plus touchée est YellowRust (F1 0,79 → 0,63), concentrée à 63 % chez un seul client.
+- FedProx (μ = 0,1) n'apporte pas de gain significatif par rapport à FedAvg dans ce scénario.
+- FedAvg IID dépasse la baseline centralisée car le FL entraîne tout le réseau, alors que la baseline ne réentraîne que la tête et les 3 derniers blocs : l'écart vient du réglage, pas du FL.
+
+### Prédiction climatique (test sur 2023, prévalence 10,1 %)
+
+| Modèle | Précision | Rappel | F1 | AUC-ROC |
+|--------|-----------|--------|----|---------|
+| Baseline persistance | — | — | 0,510 | 0,691 |
+| Random Forest | 0,460 | 0,690 | 0,552 | 0,925 |
+| Gradient Boosting | 0,658 | 0,283 | 0,395 | 0,918 |
+
+L'AUC élevée provient en grande partie de la saisonnalité (`jour_annee`, `temp_moy_7j` sont les variables les plus importantes) ; les données étant synthétiques, ces résultats valident la chaîne de traitement et non une performance opérationnelle.
 
 ---
 
@@ -325,12 +354,6 @@ NUM_ROUNDS  = 5
 ```python
 # Dans train_centralized.py, réduire la taille des batches :
 BATCH_SIZE = 16  # au lieu de 32
-```
-
-**Flower version incompatible**
-```bash
-# Forcer la version compatible :
-pip install "flwr[simulation]>=1.5.0,<2.0.0"
 ```
 
 **Dataset non trouvé**  
