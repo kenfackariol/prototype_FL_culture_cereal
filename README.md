@@ -66,7 +66,7 @@ projet_ble/
 
 ### Prérequis
 
-- Python 3.10 ou 3.11
+- Python 3.14 (prototype développé et testé avec Python 3.14.6)
 - pip ≥ 23.0
 - Optionnel : GPU NVIDIA avec CUDA (sinon le CPU est utilisé automatiquement)
 
