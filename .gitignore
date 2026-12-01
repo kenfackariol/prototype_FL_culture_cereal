@@ -25,3 +25,7 @@ src/results/
 # Divers
 .vscode/
 .ipynb_checkpoints/
+
+# Mémoire (non versionné)
+*.docx
+~$*.docx

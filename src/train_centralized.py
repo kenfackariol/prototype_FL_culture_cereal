@@ -325,5 +325,88 @@ def main():
     print("Entraînement centralisé terminé :)!")
 
 
+def main_full():
+    """
+    Baseline centralisée « à budget égal » avec le Federated Learning :
+    même recette d'entraînement que les clients FL (réseau entièrement entraînable,
+    AdamW lr=1e-4, batch 16, cross-entropy pondérée, pas de sampler pondéré),
+    20 epochs = 10 rounds x 2 epochs locales. Seule différence : les données
+    sont centralisées. Permet d'isoler le coût de la fédération.
+    """
+    import random
+    from torch.utils.data import DataLoader
+    from data_preprocessing import (collect_image_paths, stratified_split,
+                                    compute_class_weights, WheatDiseaseDataset,
+                                    get_train_transforms, get_val_transforms)
+    from task import build_model as build_fl_model
+
+    global RESULTS_DIR
+    RESULTS_DIR = Path("results/centralized_full")
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    EPOCHS, LR, BS = 20, 1e-4, 16
+
+    random.seed(42); np.random.seed(42); torch.manual_seed(42)
+    print("=" * 60)
+    print("CENTRALISÉ — MÊME RECETTE QUE LE FL (réseau complet, 20 epochs)")
+    print("=" * 60)
+
+    paths, labels, class_names = collect_image_paths(DATA_DIR)
+    num_classes = len(class_names)
+    X_tr, y_tr, X_v, y_v, X_te, y_te = stratified_split(paths, labels)
+    class_weights = compute_class_weights(y_tr, num_classes)
+
+    train_loader = DataLoader(WheatDiseaseDataset(X_tr, y_tr, get_train_transforms()),
+                              batch_size=BS, shuffle=True, num_workers=0)
+    val_loader = DataLoader(WheatDiseaseDataset(X_v, y_v, get_val_transforms()),
+                            batch_size=32, shuffle=False, num_workers=0)
+    test_loader = DataLoader(WheatDiseaseDataset(X_te, y_te, get_val_transforms()),
+                             batch_size=32, shuffle=False, num_workers=0)
+
+    model = build_fl_model(num_classes)          # architecture identique au FL
+    criterion = nn.CrossEntropyLoss(weight=class_weights.to(DEVICE))
+    optimizer = optim.AdamW(model.parameters(), lr=LR, weight_decay=1e-4)
+
+    history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
+    best_val, best_epoch, best_path = -1.0, 0, RESULTS_DIR / "best_model.pth"
+    t0 = time.time()
+    for epoch in range(1, EPOCHS + 1):
+        tl, ta = train_one_epoch(model, train_loader, optimizer, criterion)
+        vl, va = evaluate(model, val_loader, criterion)
+        for k, v in zip(history, (tl, ta, vl, va)):
+            history[k].append(v)
+        if va > best_val:
+            best_val, best_epoch = va, epoch
+            torch.save(model.state_dict(), best_path)
+        print(f"  Epoch {epoch:02d}/{EPOCHS} | Train loss={tl:.4f} acc={ta:.4f} | "
+              f"Val loss={vl:.4f} acc={va:.4f} | {time.time()-t0:.0f}s", flush=True)
+
+    plot_training_curves(history, "Centralisé — réseau complet")
+    model.load_state_dict(torch.load(best_path, map_location=DEVICE))
+    y_pred, y_true = predict_all(model, test_loader)
+    test_acc = float((y_pred == y_true).mean())
+    f1_cls = f1_score(y_true, y_pred, average=None)
+    f1_macro = float(f1_score(y_true, y_pred, average="macro"))
+    cm = confusion_matrix(y_true, y_pred)
+    plot_confusion_matrix(cm, class_names)
+    print(classification_report(y_true, y_pred, target_names=class_names, digits=4))
+    print(f"Meilleure epoch (validation) : {best_epoch}")
+    print(f"TEST — accuracy={test_acc:.4f} | F1-macro={f1_macro:.4f}")
+
+    with open(RESULTS_DIR / "metrics.json", "w", encoding="utf-8") as f:
+        json.dump({
+            "recette": "réseau complet, AdamW lr=1e-4, batch 16, 20 epochs, CE pondérée",
+            "best_epoch": best_epoch,
+            "test_accuracy": test_acc, "f1_macro": f1_macro,
+            "f1_per_class": {class_names[i]: float(f1_cls[i]) for i in range(num_classes)},
+            "confusion_matrix": cm.tolist(),
+            "duration_s": round(time.time() - t0, 1),
+            "history": history, "class_names": class_names,
+        }, f, indent=2, ensure_ascii=False)
+
+
 if __name__ == "__main__":
-    main()
+    import sys as _sys
+    if "--full" in _sys.argv:
+        main_full()
+    else:
+        main()

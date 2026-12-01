@@ -2,14 +2,24 @@
 climate_risk_model.py — Module de prédiction du risque phytosanitaire
 ======================================================================
 Ce script :
-  - Génère un dataset climatique synthétique réaliste (3 ans, 5 zones françaises)
+  - Charge les données climatologiques quotidiennes RÉELLES de Météo-France
+    (2015-2024) pour une station de référence dans 5 départements céréaliers
   - Définit une variable cible "risque_septoriose" basée sur des règles agronomiques
-  - Entraîne Random Forest et Gradient Boosting
+  - Prévoit le risque à J+1..J+3 avec Random Forest et Gradient Boosting
   - Affiche les métriques et l'importance des variables
   - Sauvegarde les résultats dans results/climate/
 
+Données (licence ouverte Etalab 2.0) :
+  Météo-France, « Données climatologiques de base - quotidiennes »
+  https://www.data.gouv.fr/fr/datasets/donnees-climatologiques-de-base-quotidiennes/
+  Fichiers à placer dans data/meteofrance/ :
+    Q_<dep>_previous-1950-2024_RR-T-Vent.csv.gz
+    Q_<dep>_previous-1950-2024_autres-parametres.csv.gz
+  pour dep = 80, 51, 28, 49, 33 (téléchargeables depuis la page ci-dessus).
+
 Exécution :
-  python src/climate_risk_model.py
+  python src/climate_risk_model.py               # données Météo-France
+  python src/climate_risk_model.py --synthetique # ancien générateur (comparaison)
 
 Dépendances :
   pip install scikit-learn pandas numpy matplotlib seaborn
@@ -50,10 +60,75 @@ ZONES = {
     "Gironde":      {"lat": 44.8, "lon": -0.6,  "climat": "oceanique_sud"},
 }
 
-ANNEES    = 3      # Durée de simulation
+ANNEES    = 3      # Durée de simulation (mode --synthetique uniquement)
 START_DATE = datetime(2021, 1, 1)
 HORIZON   = 3      # Prévision du risque à J+1..J+3
-TEST_YEAR = 2023   # Split temporel : train = années antérieures, test = cette année
+TEST_YEARS = [2023, 2024]   # Split temporel : train = années antérieures
+
+# Données réelles Météo-France : une station de référence par département,
+# choisie pour la complétude de ses séries sur 2015-2024 (> 99,8 %)
+METEO_DIR = Path("data/meteofrance")
+PERIODE   = (20150101, 20241231)
+STATIONS = {
+    "Somme":          ("80", 80001001),  # Abbeville
+    "Marne":          ("51", 51449002),  # Reims-Prunay
+    "Eure-et-Loir":   ("28", 28070001),  # Chartres
+    "Maine-et-Loire": ("49", 49020001),  # Angers-Beaucouzé
+    "Gironde":        ("33", 33281001),  # Bordeaux-Mérignac
+}
+
+
+# ─── Chargement des données réelles Météo-France ──────────────────────────────
+
+def load_meteofrance_data() -> pd.DataFrame:
+    """
+    Charge les relevés quotidiens Météo-France des 5 stations de référence.
+
+    Variables retenues :
+      RR      : précipitations 24 h (mm)
+      TN / TX : températures minimale / maximale (°C)
+      TM      : température moyenne (moyenne des valeurs horaires, °C)
+      UM      : humidité relative moyenne (%)
+      DHUMI80 : durée avec humidité relative >= 80 % (min -> converti en heures),
+                indicateur classique de la durée d'humectation foliaire
+
+    Valeurs manquantes : interpolation linéaire pour les trous de 1 à 3 jours,
+    puis moyenne du même mois (climatologie de la station) pour le reste.
+    """
+    frames = []
+    for zone, (dep, poste) in STATIONS.items():
+        a = pd.read_csv(METEO_DIR / f"Q_{dep}_previous-1950-2024_RR-T-Vent.csv.gz", sep=";",
+                        usecols=["NUM_POSTE", "NOM_USUEL", "AAAAMMJJ", "RR", "TN", "TX", "TM"])
+        b = pd.read_csv(METEO_DIR / f"Q_{dep}_previous-1950-2024_autres-parametres.csv.gz", sep=";",
+                        usecols=["NUM_POSTE", "AAAAMMJJ", "UM", "DHUMI80"])
+        a = a[(a.NUM_POSTE == poste) & a.AAAAMMJJ.between(*PERIODE)]
+        b = b[(b.NUM_POSTE == poste) & b.AAAAMMJJ.between(*PERIODE)]
+        m = a.merge(b, on=["NUM_POSTE", "AAAAMMJJ"], how="left")
+        m["date"] = pd.to_datetime(m["AAAAMMJJ"].astype(str), format="%Y%m%d")
+        # Calendrier complet (les jours absents deviennent des NaN)
+        m = m.set_index("date").reindex(pd.date_range(*[pd.to_datetime(str(p)) for p in PERIODE]))
+        m.index.name = "date"
+        n_nan = int(m[["RR", "TN", "TX", "TM", "UM"]].isna().sum().sum())
+        cols = ["RR", "TN", "TX", "TM", "UM", "DHUMI80"]
+        m[cols] = m[cols].interpolate(limit=3, limit_area="inside")
+        for c in cols:
+            clim = m.groupby(m.index.month)[c].transform("mean")
+            m[c] = m[c].fillna(clim)
+        nom = a["NOM_USUEL"].iloc[0] if len(a) else "?"
+        print(f"  {zone:15s} | station {poste} {nom:18s} | {len(m)} jours | "
+              f"{n_nan} valeurs manquantes complétées")
+        frames.append(pd.DataFrame({
+            "date": m.index, "zone": zone,
+            "jour_annee": m.index.dayofyear, "mois": m.index.month,
+            "temp_max": m["TX"].values, "temp_min": m["TN"].values,
+            "temp_moy": m["TM"].values, "precipitation": m["RR"].values,
+            "humidite": m["UM"].values,
+            "duree_hum80_h": (m["DHUMI80"] / 60.0).values,
+        }))
+    df = pd.concat(frames, ignore_index=True)
+    print(f"Dataset Météo-France : {len(df)} lignes ({df.date.dt.year.min()}-"
+          f"{df.date.dt.year.max()}, {len(STATIONS)} stations)")
+    return df
 
 
 # ─── Génération du dataset climatique synthétique ─────────────────────────────
@@ -227,10 +302,16 @@ def build_features(df: pd.DataFrame) -> tuple:
         "jour_annee", "mois"
     ]
 
+    # Durée d'humidité >= 80 % (proxy d'humectation), si disponible
+    hum_cols = ["precipitation", "humidite", "temp_moy"]
+    if "duree_hum80_h" in df.columns:
+        feature_cols.append("duree_hum80_h")
+        hum_cols.append("duree_hum80_h")
+
     # ── Features dérivées : moyennes glissantes sur 3 et 7 jours (par zone) ──
     for zone in df["zone"].unique():
         mask = df["zone"] == zone
-        for col in ["precipitation", "humidite", "temp_moy"]:
+        for col in hum_cols:
             df.loc[mask, f"{col}_3j"] = (
                 df.loc[mask, col].rolling(3, min_periods=1).mean().values
             )
@@ -388,7 +469,7 @@ def plot_all_results(results: dict, y_test: np.ndarray, df: pd.DataFrame):
     fig, axes = plt.subplots(len(ZONES), 1, figsize=(14, 3 * len(ZONES)), sharex=True)
     for ax, zone in zip(axes, ZONES.keys()):
         zone_df = df[df["zone"] == zone].copy()
-        zone_df = zone_df.sort_values("date").head(365)  # 1ère année
+        zone_df = zone_df.sort_values("date").tail(365)  # dernière année (test)
 
         ax.fill_between(zone_df["date"], zone_df["risque_septoriose"],
                         alpha=0.4, color="#e74c3c", label="Risque")
@@ -399,7 +480,7 @@ def plot_all_results(results: dict, y_test: np.ndarray, df: pd.DataFrame):
         ax.legend(loc="upper right", fontsize=8)
         ax.grid(alpha=0.2)
 
-    plt.suptitle("Risque septoriose et humidité — 1ère année (toutes zones)")
+    plt.suptitle(f"Risque septoriose et humidité — année {df['date'].dt.year.max()} (toutes zones)")
     plt.tight_layout()
     plt.savefig(RESULTS_DIR / "risque_temporel.png", dpi=150, bbox_inches="tight")
     plt.close()
@@ -409,14 +490,28 @@ def plot_all_results(results: dict, y_test: np.ndarray, df: pd.DataFrame):
 # ─── Point d'entrée ───────────────────────────────────────────────────────────
 
 def main():
+    global RESULTS_DIR, TEST_YEARS
+    import sys
+    synthetique = "--synthetique" in sys.argv
+
     print("=" * 60)
     print("MODULE DE PRÉDICTION DU RISQUE PHYTOSANITAIRE")
     print("Modèle : Septoriose du blé tendre (Zymoseptoria tritici)")
     print("=" * 60)
 
-    # 1. Génération des données climatiques
-    print("\n[1/5] Génération du dataset climatique synthétique...")
-    df = generate_climate_data()
+    # 1. Données climatiques
+    if synthetique:
+        RESULTS_DIR = Path("results/climate_synthetique")
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        TEST_YEARS = [2023]
+        print("\n[1/5] Génération du dataset climatique synthétique...")
+        df = generate_climate_data()
+        source = "synthétiques (générateur saisonnier)"
+    else:
+        print("\n[1/5] Chargement des données Météo-France (stations de référence)...")
+        df = load_meteofrance_data()
+        source = ("Météo-France, données climatologiques de base quotidiennes, "
+                  "stations " + ", ".join(str(p) for _, p in STATIONS.values()))
 
     # 2. Calcul de la variable cible
     print("\n[2/5] Calcul du risque septoriose (règles agronomiques)...")
@@ -428,11 +523,11 @@ def main():
 
     # 4. Split TEMPOREL : un split aléatoire mélangerait des jours voisins
     #    (moyennes glissantes qui se chevauchent) entre train et test -> fuite.
-    is_test = (df["date"].dt.year == TEST_YEAR).values
+    is_test = df["date"].dt.year.isin(TEST_YEARS).values
     X_train, X_test = X[~is_test], X[is_test]
     y_train, y_test = y[~is_test], y[is_test]
-    print(f"Train (< {TEST_YEAR}) : {len(X_train)} | Test ({TEST_YEAR}) : {len(X_test)} "
-          f"| prévalence test : {y_test.mean()*100:.1f}%")
+    print(f"Train (< {min(TEST_YEARS)}) : {len(X_train)} | Test ({TEST_YEARS}) : {len(X_test)} "
+          f"| prévalence train : {y_train.mean()*100:.1f}% | test : {y_test.mean()*100:.1f}%")
 
     # 5. Baseline naïve « persistance » : risque demain = risque aujourd'hui
     base_pred = df.loc[is_test, "risque_septoriose"].values
@@ -456,8 +551,11 @@ def main():
     metrics_json = {
         "protocole": {
             "cible": f"risque septoriose dans les {HORIZON} jours suivants (J+1..J+{HORIZON})",
-            "split": f"temporel — train < {TEST_YEAR}, test = {TEST_YEAR}",
-            "donnees": "synthétiques (générateur saisonnier), cible issue d'une règle agronomique",
+            "split": f"temporel — train < {min(TEST_YEARS)}, test = {TEST_YEARS}",
+            "donnees": source + " ; cible issue d'une règle agronomique",
+            "n_train": int(len(y_train)), "n_test": int(len(y_test)),
+            "prevalence_train_pct": float(y_train.mean() * 100),
+            "prevalence_test_pct": float(y_test.mean() * 100),
         },
         "prevalence_par_zone_pct": {
             z: float(df.loc[df["zone"] == z, "risque_futur"].mean() * 100) for z in ZONES
@@ -476,13 +574,13 @@ def main():
     # Statistiques du dataset climatique
     metrics_json["dataset_info"] = {
         "total_records": len(df),
-        "annees": ANNEES,
+        "periode": f"{df['date'].dt.year.min()}-{df['date'].dt.year.max()}",
         "zones": list(ZONES.keys()),
         "pct_risque": float(df["risque_septoriose"].mean() * 100)
     }
 
     json_path = RESULTS_DIR / "resultats_climate.json"
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(metrics_json, f, indent=2, ensure_ascii=False)
     print(f"\n   Résultats sauvegardés : {json_path}")
 

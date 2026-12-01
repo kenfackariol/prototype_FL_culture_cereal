@@ -258,10 +258,13 @@ def main():
     # 3. Chargement du modèle
     model = load_trained_model(num_classes)
 
-    # 4. Sélection d'une image par classe
+    # 4. Sélection d'une image par classe, prise dans le JEU DE TEST
+    #    (images jamais vues pendant l'entraînement)
+    from data_preprocessing import stratified_split
     image_paths, labels, _ = collect_image_paths(DATA_DIR)
-    samples = select_one_per_class(image_paths, labels, num_classes)
-    print(f"\n{len(samples)} images sélectionnées (une par classe)")
+    _, _, _, _, X_test, y_test = stratified_split(image_paths, labels)
+    samples = select_one_per_class(X_test, y_test, num_classes)
+    print(f"\n{len(samples)} images du jeu de test sélectionnées (une par classe)")
 
     # 5. Génération des visualisations Grad-CAM
     print("\nGénération des heatmaps Grad-CAM :")
@@ -271,4 +274,9 @@ def main():
 
 
 if __name__ == "__main__":
+    # --model <chemin.pth> pour expliquer un autre modèle (ex. centralisé réseau complet)
+    if "--model" in sys.argv:
+        MODEL_PATH = Path(sys.argv[sys.argv.index("--model") + 1])
+        RESULTS_DIR = Path("results/explainability") / MODEL_PATH.parent.name
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     main()

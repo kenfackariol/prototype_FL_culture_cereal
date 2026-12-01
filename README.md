@@ -187,6 +187,12 @@ Génère dans `results/centralized/` :
 - `matrice_confusion.png`
 - `metrics.json`
 
+Variante « même recette que le FL » (réseau entièrement entraînable, AdamW lr=1e-4, batch 16, 20 epochs), qui sert de référence pour mesurer le coût de la fédération :
+
+```bash
+python src/train_centralized.py --full    # ~60 min sur CPU, résultats dans results/centralized_full/
+```
+
 ---
 
 ### Étape 3 — Federated Learning (simulation FedAvg / FedProx)
@@ -225,6 +231,8 @@ Génère dans `results/federated/` :
 ```bash
 # Nécessite que train_centralized.py ait été exécuté
 python src/explainability.py
+# ou pour un autre modèle :
+python src/explainability.py --model results/centralized_full/best_model.pth
 ```
 
 Génère dans `results/explainability/` :
@@ -235,8 +243,24 @@ Génère dans `results/explainability/` :
 
 ### Étape 5 — Module climatique
 
+Télécharger au préalable les données Météo-France (licence ouverte Etalab 2.0) dans `data/meteofrance/` :
+
 ```bash
-python src/climate_risk_model.py
+mkdir -p data/meteofrance && cd data/meteofrance
+B=https://meteofrance.s3.sbg.io.cloud.ovh.net/data/synchro_ftp/BASE/QUOT
+for d in 80 51 28 49 33; do
+  for k in RR-T-Vent autres-parametres; do
+    curl -O "$B/Q_${d}_previous-1950-2024_${k}.csv.gz"
+  done
+done
+cd ../..
+```
+
+Source : https://www.data.gouv.fr/fr/datasets/donnees-climatologiques-de-base-quotidiennes/
+
+```bash
+python src/climate_risk_model.py                # données Météo-France
+python src/climate_risk_model.py --synthetique  # ancien générateur synthétique (comparaison)
 ```
 
 Durée estimée : 2-5 min  
@@ -255,7 +279,7 @@ Génère dans `results/climate/` :
 ### `data_preprocessing.py`
 
 - Chargement et validation du dataset depuis `data/wheat_dataset/`
-- Augmentation : rotation ±30°, flip H/V, luminosité/contraste, crop aléatoire
+- Augmentation : rotation ±30°, flip H/V, luminosité/contraste (le `RandomCrop` déclaré est sans effet car appliqué après un redimensionnement à la même taille)
 - Normalisation ImageNet (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 - Gestion du déséquilibre de classes par poids inversement proportionnels
 - Division stratifiée 70/15/15
@@ -293,18 +317,21 @@ Génère dans `results/climate/` :
 ### `explainability.py`
 
 - Grad-CAM sur la dernière couche convolutive de MobileNetV2 (`features[-1][0]`)
-- Superposition colorimétrique (jet colormap) sur l'image originale
-- Une visualisation par classe de maladie
+- Une image par classe, tirée du **jeu de test**
+- Superposition colorimétrique (jet colormap, 50/50) sur l'image originale
 
 ### `climate_risk_model.py`
 
-- Données synthétiques : 3 ans (2021-2023) × 5 zones françaises (blé tendre)
-- Jour favorable : humidité > 70 %, pluie > 1 mm, 8 °C ≤ T ≤ 25 °C, en saison du blé ; risque si au moins 2 jours favorables consécutifs
+- **Données réelles Météo-France** (base climatologique quotidienne), 2015-2024, une station de référence par département :
+  Abbeville (80), Reims-Prunay (51), Chartres (28), Angers-Beaucouzé (49), Bordeaux-Mérignac (33) — 18 265 journées
+- Variables : TN, TX, TM, RR, UM et DHUMI80 (durée d'humidité ≥ 80 %, proxy de mouillure foliaire)
+- Lacunes : interpolation linéaire (≤ 3 jours) puis moyenne mensuelle de la station
+- Jour favorable : humidité > 70 %, pluie > 1 mm, 8 °C ≤ T ≤ 25 °C, d'octobre à juin ; risque si au moins 2 jours favorables consécutifs
 - **Cible de prévision** : risque dans les 3 jours suivants (J+1..J+3), à partir des données connues jusqu'au jour J
-- Features : météo du jour, moyennes glissantes 3 j et 7 j, état observé au jour J, zone (one-hot)
-- **Split temporel** : entraînement sur 2021-2022, test sur 2023
-- Baseline naïve « persistance » (risque demain = risque aujourd'hui)
-- Random Forest (300 arbres, class_weight="balanced") + Gradient Boosting (300 estimateurs)
+- Features (23) : météo du jour, moyennes glissantes 3 j et 7 j, état observé au jour J, jour de l'année, mois, station (one-hot)
+- **Split temporel** : entraînement sur 2015-2022, test sur 2023-2024
+- Baseline naïve « persistance » (risque à venir = risque du jour)
+- Random Forest (300 arbres, profondeur 15, class_weight="balanced") + Gradient Boosting (300 estimateurs, profondeur 6)
 
 ---
 
@@ -315,24 +342,26 @@ Génère dans `results/climate/` :
 | Configuration | Accuracy | F1-macro | Meilleur round |
 |---------------|----------|----------|----------------|
 | Centralisé (tête puis 3 derniers blocs) | 74,7 % | 0,743 | — |
+| **Centralisé, réseau complet (même recette que le FL)** | **84,7 %** | **0,833** | epoch 15 / 20 |
 | FedAvg IID | 82,7 % | 0,814 | 7 / 10 |
 | FedAvg Non-IID (Dirichlet α = 0,5) | 76,7 % | 0,765 | 9 / 10 |
 | FedProx μ = 0,1 Non-IID | 77,3 % | 0,763 | 8 / 10 |
 
-- Intervalle de confiance à 95 % sur l'accuracy : environ ±6 points (test de 150 images).
-- L'hétérogénéité Non-IID coûte environ 6 points par rapport à l'IID ; la classe la plus touchée est YellowRust (F1 0,79 → 0,63), concentrée à 63 % chez un seul client.
+- Intervalle de confiance à 95 % sur l'accuracy : environ ±6 à 7 points (test de 150 images).
+- Coût de la fédération par rapport au centralisé équivalent : **2,0 points en IID**, **8,0 points en Non-IID**.
+- La classe la plus touchée en Non-IID est YellowRust (F1 0,79 → 0,63) : 90 % de ses images d'entraînement sont chez un seul client.
 - FedProx (μ = 0,1) n'apporte pas de gain significatif par rapport à FedAvg dans ce scénario.
-- FedAvg IID dépasse la baseline centralisée car le FL entraîne tout le réseau, alors que la baseline ne réentraîne que la tête et les 3 derniers blocs : l'écart vient du réglage, pas du FL.
+- Grad-CAM : activations pertinentes pour la rouille brune, mais centrées sur l'épi (septoriose) et sur le sol (rouille jaune) — biais de contexte du dataset.
 
-### Prédiction climatique (test sur 2023, prévalence 10,1 %)
+### Prédiction climatique (Météo-France, test sur 2023-2024, prévalence 22,4 %)
 
 | Modèle | Précision | Rappel | F1 | AUC-ROC |
 |--------|-----------|--------|----|---------|
-| Baseline persistance | — | — | 0,510 | 0,691 |
-| Random Forest | 0,460 | 0,690 | 0,552 | 0,925 |
-| Gradient Boosting | 0,658 | 0,283 | 0,395 | 0,918 |
+| Baseline persistance | 0,756 | 0,482 | 0,588 | 0,718 |
+| Random Forest | 0,581 | 0,611 | 0,596 | 0,845 |
+| Gradient Boosting | 0,727 | 0,443 | 0,550 | 0,825 |
 
-L'AUC élevée provient en grande partie de la saisonnalité (`jour_annee`, `temp_moy_7j` sont les variables les plus importantes) ; les données étant synthétiques, ces résultats valident la chaîne de traitement et non une performance opérationnelle.
+Les labels de risque sont issus d'une règle agronomique appliquée aux mesures, et non d'observations d'infections : le modèle prévoit des conditions favorables à la septoriose.
 
 ---
 
